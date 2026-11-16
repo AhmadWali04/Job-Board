@@ -61,3 +61,13 @@ Open **Project Settings (gear icon) → Script Properties** and add any of these
 
 - Errors arrive by email with the subject "Job Hunt error". You can also check **Executions** in Apps Script.
 - After changing the code, run **Set up sheets** (it's safe and keeps your data), then **Install automatic triggers**.
+
+## Pauing:
+
+1. Open the sheet, then Extensions → Apps Script.
+2. Click Triggers (the clock icon) in the left sidebar.
+3. Delete all three triggers: scrapeJob, morningJob, and onEditInstalled. Use the ⋮ menu on each row.
+
+Once those are gone, there are no more scrapes, texts, emails, Gmail drafts, or contact searches. Your postings, Applied checkmarks, contacts, and outreach history all stay put.
+
+**To Resume:** click Job Hunt → Install automatic triggers. It picks up where it left off. The first scrape after a long pause will probably add a big batch of new postings, but the 1,000-row cap still applies.
