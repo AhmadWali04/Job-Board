@@ -22,7 +22,7 @@ var TIME_BUDGET_MS = 5 * 60 * 1000;   // Apps Script hard limit is 6 minutes
 var HARD_MAX_POSTINGS = 1000;
 
 var SHEET = { POSTINGS: 'Postings', CONTACTS: 'Contacts', TEMPLATES: 'Templates',
-  BIGTECH: 'Big Tech', SETTINGS: 'Settings', CACHE: '_Cache' };
+  BIGTECH: 'Big Tech', WATCH: 'Watchlist', SETTINGS: 'Settings', CACHE: '_Cache' };
 
 var RAW = 'https://raw.githubusercontent.com/';
 var SOURCES = [
@@ -35,7 +35,10 @@ var SOURCES = [
            RAW + 'speedyapply/2027-SWE-College-Jobs/HEAD/INTERN_INTL.md'] },
   { name: 'speedyapply-AI', type: 'md', ai: true,
     urls: [RAW + 'speedyapply/2027-AI-College-Jobs/HEAD/README.md',
-           RAW + 'speedyapply/2027-AI-College-Jobs/HEAD/INTERN_INTL.md'] }
+           RAW + 'speedyapply/2027-AI-College-Jobs/HEAD/INTERN_INTL.md'] },
+  // Canadian list, CC BY 4.0 (https://coawp.com)
+  { name: 'coawp', type: 'coawp',
+    urls: [RAW + 'coawp-com/Canadian-Tech-Internships-2027/HEAD/listings.json'] }
 ];
 
 // Postings columns. 1–8 visible, 9+ hidden helpers.
@@ -97,6 +100,32 @@ var DEFAULT_BIG_TECH = ['Google', 'Alphabet', 'Google DeepMind', 'Meta', 'Apple'
   'IBM', 'Intel', 'AMD', 'Qualcomm', 'Cisco', 'Uber', 'Airbnb', 'LinkedIn', 'Stripe', 'Tesla',
   'Spotify', 'Shopify', 'Snap', 'Pinterest', 'Databricks', 'OpenAI', 'Anthropic', 'Palantir',
   'Bloomberg', 'ByteDance', 'TikTok', 'DoorDash', 'Coinbase', 'Figma', 'Datadog', 'Snowflake'];
+
+// Career sites checked directly. This only fills a new Watchlist tab; edit the tab after that.
+var W = { COMPANY: 1, LINK: 2, ON: 3, CHECKED: 4, FOUND: 5, STATUS: 6 };
+var W_HEADERS = ['Company', 'Careers link', 'On', 'Last check', 'Internships found', 'Status'];
+var DEFAULT_WATCHLIST = [
+  ['BMO', 'https://bmo.wd3.myworkdayjobs.com/Campus'],
+  ['RBC', 'https://rbc.wd3.myworkdayjobs.com/RBCEARLYTALENT1'],
+  ['TD', 'https://td.wd3.myworkdayjobs.com/TD_Bank_Careers'],
+  ['CIBC', 'https://cibc.wd3.myworkdayjobs.com/campus'],
+  ['TMX Group', 'https://tmx.wd3.myworkdayjobs.com/TMX_Careers'],
+  ['Sun Life', 'https://sunlife.wd3.myworkdayjobs.com/Campus'],
+  ['Manulife', 'https://manulife.wd3.myworkdayjobs.com/MFCJH_Jobs'],
+  ['Interac', 'https://interac.wd3.myworkdayjobs.com/Interac'],
+  ['OMERS', 'https://omers.wd3.myworkdayjobs.com/omers_external'],
+  ['Canadian Tire', 'https://canadiantirecorporation.wd3.myworkdayjobs.com/Enterprise_External_Careers_Site'],
+  ['Wealthsimple', 'https://jobs.ashbyhq.com/wealthsimple'],
+  ['1Password', 'https://jobs.ashbyhq.com/1password'],
+  ['Cohere', 'https://jobs.ashbyhq.com/cohere'],
+  ['Georgian', 'https://jobs.ashbyhq.com/georgian'],
+  ['Rivian VW Tech', 'https://jobs.ashbyhq.com/rivianvw.tech'],
+  ['Faire', 'https://boards.greenhouse.io/faire'],
+  ['Geotab', 'https://boards.greenhouse.io/internshiplist2000'],
+  ['DoorDash Canada', 'https://boards.greenhouse.io/doordashcanada'],
+  ['Kepler Communications', 'https://jobs.lever.co/kepler'],
+  ['Waabi', 'https://jobs.lever.co/waabi']
+];
 
 // ═════════════════════════════ Menu & triggers ═════════════════════════════
 
@@ -254,6 +283,15 @@ function setup() {
     b.getRange(2, 1, DEFAULT_BIG_TECH.length, 1).setValues(DEFAULT_BIG_TECH.map(function (x) { return [x]; }));
     b.setColumnWidth(1, 240);
   }
+  var w = getOrCreate_(ss, SHEET.WATCH);
+  if (w.getLastRow() < 1) {
+    w.getRange(1, 1, 1, W_HEADERS.length).setValues([W_HEADERS]).setFontWeight('bold')
+      .setBackground('#1f2937').setFontColor('#ffffff');
+    w.setFrozenRows(1);
+    w.getRange(2, 1, DEFAULT_WATCHLIST.length, 3).setValues(DEFAULT_WATCHLIST.map(function (x) { return [x[0], x[1], true]; }));
+    w.getRange(2, W.ON, DEFAULT_WATCHLIST.length, 1).insertCheckboxes();
+    [[W.COMPANY, 180], [W.LINK, 480], [W.CHECKED, 130], [W.FOUND, 130], [W.STATUS, 300]].forEach(function (x) { w.setColumnWidth(x[0], x[1]); });
+  }
   var cache = getOrCreate_(ss, SHEET.CACHE);
   if (cache.getLastRow() < 1) cache.getRange(1, 1, 1, 3).setValues([['Company', 'Contacts JSON', 'Updated']]);
   cache.hideSheet();
@@ -316,12 +354,16 @@ function scrapeAll_(deadline) {
         var text = r.getContentText();
         var items = src.type === 'json'
           ? parseSimplifyJson_(JSON.parse(text), src.name, src.mode)
+          : src.type === 'coawp' ? parseCoawp_(JSON.parse(text), src.name)
           : parseSpeedyMarkdown_(text, src.name);
         if (src.ai) items.forEach(function (x) { x.ai = true; });
         scraped = scraped.concat(items);
       });
     } catch (err) { failures.push(src.name + ': ' + err.message); }
   });
+
+  var watch = scrapeWatchlist_(deadline);
+  scraped = scraped.concat(watch.items);
 
   // 2. Merge with what's already in the sheet
   var existing = readPostings_(sh);
@@ -332,7 +374,8 @@ function scrapeAll_(deadline) {
   });
   existing.forEach(function (row, i) {
     if (merged.seen[i]) { row[P.MISS - 1] = 0; row[P.OPEN - 1] = true; }
-    else if (!failures.length) {
+    // Don't count a miss when the career site it came from couldn't be read this time
+    else if (!failures.length && !String(row[P.SOURCES - 1]).split(/,\s*/).some(function (n) { return watch.failed[n]; })) {
       var miss = Number(row[P.MISS - 1] || 0) + 1;
       row[P.MISS - 1] = miss;
       if (miss >= 2) row[P.OPEN - 1] = false;
@@ -521,6 +564,20 @@ function parseSpeedyMarkdown_(md, source, nowMs) {
   return out;
 }
 
+/** coawp.com listings.json. Roles with no term listed are kept, since most just don't say. */
+function parseCoawp_(data, source) {
+  var skip = { design: true, product_project: true };
+  return (data || []).filter(function (x) {
+    if (!x || !x.apply_url || !x.company || !x.title || skip[x.category]) return false;
+    return !(x.terms || []).length || x.terms.indexOf('Summer 2027') >= 0;
+  }).map(function (x) {
+    return { company: cleanText_(x.company), role: cleanText_(x.title),
+      locations: (x.locations || []).map(function (l) { return cleanText_(l) + ', Canada'; }),
+      url: String(x.apply_url).trim(), source: source, section: '', category: '',
+      posted: x.posted ? Date.parse(x.posted + 'T12:00:00Z') : 0 };
+  });
+}
+
 /** "5d" → timestamp 5 days ago. */
 function ageToTime_(age, now) {
   var m = String(age || '').match(/(\d+)\s*(mo|h|d|w)/i);
@@ -607,6 +664,109 @@ function mergePostings_(existingRows, scraped) {
   });
   return { newPostings: newPostings,
     updates: Object.keys(updatesByIndex).map(function (k) { return updatesByIndex[k]; }), seen: seen };
+}
+
+// ═════════════════════════════ Watchlist ═════════════════════════════
+
+var INTERN_TITLE = /\b(intern|interns|internship|co-?op|student)\b/i;
+var TECH_TITLE = /\b(software|developer|engineer|engineering|full[- ]?stack|front[- ]?end|back[- ]?end|web|mobile|devops|cloud|data|analytics|analyst|ai|ml|machine learning|technology|technical|it|systems?|digital|automation|cyber\w*|security|qa|platform|quant\w*)\b/i;
+var OTHER_TERM = /\b(fall|winter|spring)\s+20\d\d\b/i;
+
+function wantedTitle_(title) {
+  return INTERN_TITLE.test(title) && TECH_TITLE.test(title) && (/summer/i.test(title) || !OTHER_TERM.test(title));
+}
+
+/** Works out which job system a careers link uses, or null if it isn't one of the four supported. */
+function careerSite_(link) {
+  var m;
+  if ((m = link.match(/^https?:\/\/(([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com)\/(?:[a-z]{2}-[a-z]{2}\/)?([^\/?#]+)/i))) {
+    return { type: 'workday', home: 'https://' + m[1] + '/' + m[3], api: 'https://' + m[1] + '/wday/cxs/' + m[2] + '/' + m[3] + '/jobs' };
+  }
+  if ((m = link.match(/greenhouse\.io\/([\w-]+)/i))) return { type: 'greenhouse', api: 'https://boards-api.greenhouse.io/v1/boards/' + m[1] + '/jobs' };
+  if ((m = link.match(/jobs\.lever\.co\/([^\/?#]+)/i))) return { type: 'lever', api: 'https://api.lever.co/v0/postings/' + m[1] + '?mode=json' };
+  if ((m = link.match(/jobs\.ashbyhq\.com\/([^\/?#]+)/i))) return { type: 'ashby', api: 'https://api.ashbyhq.com/posting-api/job-board/' + m[1] };
+  return null;
+}
+
+/** Workday only returns 20 jobs at a time, so search for the words that matter. The others return everything at once. */
+function careerRequests_(site) {
+  if (site.type !== 'workday') return [{ url: site.api, muteHttpExceptions: true }];
+  var out = [];
+  ['intern', 'co-op', 'student'].forEach(function (word) {
+    [0, 20, 40].forEach(function (offset) {
+      out.push({ url: site.api, method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        payload: JSON.stringify({ appliedFacets: {}, limit: 20, offset: offset, searchText: word }) });
+    });
+  });
+  return out;
+}
+
+function parseCareerSite_(site, json, now) {
+  if (site.type === 'workday') return (json.jobPostings || []).filter(function (j) { return j.externalPath; }).map(function (j) {
+    // Jobs in several cities just say "3 Locations"; the link has the main one
+    var loc = /^\d+ locations?$/i.test(j.locationsText || '')
+      ? decodeURIComponent((j.externalPath.match(/^\/job\/([^\/]+)\//) || [])[1] || '').replace(/-+/g, ' ') : j.locationsText;
+    return { role: j.title, locations: [loc], url: site.home + j.externalPath, posted: workdayPosted_(j.postedOn, now) };
+  });
+  if (site.type === 'greenhouse') return (json.jobs || []).map(function (j) {
+    return { role: j.title, locations: [(j.location || {}).name], url: j.absolute_url, posted: Date.parse(j.first_published || '') || 0 };
+  });
+  if (site.type === 'lever') return json.map(function (j) {
+    var c = j.categories || {};
+    return { role: j.text, locations: c.allLocations || [c.location], url: j.hostedUrl, posted: j.createdAt || 0 };
+  });
+  return (json.jobs || []).filter(function (j) { return j.isListed !== false; }).map(function (j) {
+    return { role: j.title, url: j.jobUrl, posted: Date.parse(j.publishedAt || '') || 0,
+      locations: [j.location].concat((j.secondaryLocations || []).map(function (l) { return l.location; })) };
+  });
+}
+
+/** "Posted 3 Days Ago" → timestamp. */
+function workdayPosted_(text, now) {
+  if (/today/i.test(text)) return now;
+  if (/yesterday/i.test(text)) return now - 86400e3;
+  var m = String(text || '').match(/(\d+)\+? day/i);
+  return m ? now - Number(m[1]) * 86400e3 : 0;
+}
+
+/**
+ * Checks every company ticked in the Watchlist tab. A site that fails shows its error in the Status
+ * column instead of sending an email. Returns { items, failed: { sourceName: true } }.
+ */
+function scrapeWatchlist_(deadline) {
+  var out = { items: [], failed: {} };
+  var sh = SpreadsheetApp.getActive().getSheetByName(SHEET.WATCH);
+  if (!sh || sh.getLastRow() < 2) return out;
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, W_HEADERS.length).getValues();
+  rows.forEach(function (r) {
+    if (!r[W.COMPANY - 1] || r[W.ON - 1] !== true) return;
+    var source = 'Watchlist: ' + String(r[W.COMPANY - 1]).replace(/,/g, '');
+    var now = Date.now(), found = {};
+    try {
+      if (now > deadline - 150 * 1000) throw new Error('Skipped, ran out of time');
+      var site = careerSite_(String(r[W.LINK - 1]));
+      if (!site) throw new Error('Not a Workday, Greenhouse, Lever or Ashby link');
+      UrlFetchApp.fetchAll(careerRequests_(site)).forEach(function (resp) {
+        if (resp.getResponseCode() !== 200) throw new Error('HTTP ' + resp.getResponseCode());
+        parseCareerSite_(site, JSON.parse(resp.getContentText()), now).forEach(function (x) {
+          if (!x.url || !wantedTitle_(x.role)) return;
+          x.company = String(r[W.COMPANY - 1]); x.role = cleanText_(x.role); x.source = source;
+          x.locations = x.locations.map(cleanText_).filter(Boolean);
+          found[x.url] = x;
+        });
+      });
+      r[W.STATUS - 1] = 'OK';
+    } catch (err) {
+      out.failed[source] = true;
+      r[W.STATUS - 1] = err.message;
+    }
+    var items = Object.keys(found).map(function (u) { return found[u]; });
+    out.items = out.items.concat(items);
+    r[W.CHECKED - 1] = new Date();
+    r[W.FOUND - 1] = items.length;
+  });
+  sh.getRange(2, W.CHECKED, rows.length, 3).setValues(rows.map(function (r) { return r.slice(W.CHECKED - 1, W.STATUS); }));
+  return out;
 }
 
 // ═════════════════════════════ Country ═════════════════════════════

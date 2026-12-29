@@ -44,6 +44,15 @@ Open **Project Settings (gear icon) → Script Properties** and add any of these
 | Recruiters / Alumni per company | 0 works. For example, set Alumni to 0 for recruiter-only outreach |
 | Follow-up business days, Quiet hours, Jev threshold, School | Same as before |
 
+## Watchlist tab
+
+Checks company career sites directly, with no keys needed. It starts with 20 companies, mostly Canadian.
+
+- **To add one:** type the company name, paste its careers link and set **On** to TRUE. Workday, Greenhouse, Lever and Ashby links work.
+- **To stop checking one:** untick **On**.
+- If a site can't be read, the **Status** column says why. Its postings stay open until it can be checked again.
+- Only internships with a tech word in the title are added. Edit `TECH_TITLE` in the code to change that.
+
 ## Filtering by country
 
 - The **Country** column labels each posting USA, Canada, USA + Canada, or Other.
