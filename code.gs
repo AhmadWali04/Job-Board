@@ -329,6 +329,11 @@ function scrapeAll_(deadline) {
   merged.updates.forEach(function (u) {
     if (u.sources) existing[u.index][P.SOURCES - 1] = u.sources;
     if (u.location) existing[u.index][P.LOCATION - 1] = u.location;
+    // If a list failed to load, the old link may still be on it. Applied rows keep the link you used.
+    if (u.url && !failures.length && existing[u.index][P.APPLIED - 1] !== true) {
+      existing[u.index][P.URL - 1] = u.url;
+      existing[u.index][P.URLKEY - 1] = u.urlKey;
+    }
   });
   existing.forEach(function (row, i) {
     if (merged.seen[i]) { row[P.MISS - 1] = 0; row[P.OPEN - 1] = true; }
@@ -569,23 +574,44 @@ function firstCity_(locs) {
 
 function dedupeKey_(x) { return normCompany_(x.company) + '|' + normRole_(x.role) + '|' + firstCity_(x.locations); }
 
+/**
+ * Workday job number, e.g. ".../Software-Developer-Intern_R10620-1" → "soti:r10620".
+ * Reposts only change the "-1". Plain numbers need 5 digits, since some links end in "_2026".
+ */
+function workdayNumber_(url) {
+  var m = String(url || '').split(/[?#]/)[0].match(/^https?:\/\/([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com\/.*_([a-z]+-?\d{4,}|\d{5,})(?:-\d+)?\/?$/i);
+  return m ? (m[1] + ':' + m[2]).toLowerCase() : '';
+}
+
 function mergePostings_(existingRows, scraped) {
-  var byUrl = {}, byKey = {};
+  var byUrl = {}, byNumber = {}, byKey = {};
   existingRows.forEach(function (row, i) {
-    if (row[P.URLKEY - 1]) byUrl[row[P.URLKEY - 1]] = { kind: 'row', index: i };
-    if (row[P.DEDUPE - 1]) byKey[row[P.DEDUPE - 1]] = { kind: 'row', index: i };
+    addRef(row[P.URLKEY - 1], row[P.DEDUPE - 1], { kind: 'row', index: i, number: workdayNumber_(row[P.URL - 1]) });
   });
+  function addRef(urlKey, dedupe, ref) {
+    if (urlKey) byUrl[urlKey] = ref;
+    if (ref.number) byNumber[ref.number] = ref;
+    if (dedupe) (byKey[dedupe] = byKey[dedupe] || []).push(ref);
+  }
+
+  var listed = {};
+  scraped.forEach(function (x) { x.urlKey = urlKey_(x.url); listed[x.urlKey] = true; });
   var seen = {}, updatesByIndex = {}, newPostings = [];
   scraped.forEach(function (x) {
-    x.urlKey = urlKey_(x.url);
     x.dedupe = dedupeKey_(x);
-    var hit = byUrl[x.urlKey] || byKey[x.dedupe];
+    var number = workdayNumber_(x.url);
+    // Same company, title and city can still be two jobs, so skip any with a different job number
+    var hit = byUrl[x.urlKey] || byNumber[number] ||
+      (byKey[x.dedupe] || []).filter(function (r) { return !number || !r.number || r.number === number; })[0];
+    if (hit && number && !hit.number) { hit.number = number; byNumber[number] = hit; }
     if (hit && hit.kind === 'row') {
       seen[hit.index] = true;
       var row = existingRows[hit.index];
       var u = updatesByIndex[hit.index] || (updatesByIndex[hit.index] = { index: hit.index });
       var srcs = String(u.sources || row[P.SOURCES - 1] || '').split(/,\s*/).filter(Boolean);
       if (srcs.indexOf(x.source) < 0) { srcs.push(x.source); u.sources = srcs.join(', '); }
+      // Reposted: no list has the saved link anymore, but this one has the same job at a new link
+      if (!u.url && !listed[row[P.URLKEY - 1]]) { u.url = x.url; u.urlKey = x.urlKey; }
       var curLoc = String(u.location || row[P.LOCATION - 1] || '');
       var newLoc = x.locations.join('; ');
       if (newLoc && (!curLoc || (/\+\s*\d/.test(curLoc) && !/\+\s*\d/.test(newLoc) && newLoc.length > curLoc.length))) u.location = newLoc;
@@ -601,8 +627,7 @@ function mergePostings_(existingRows, scraped) {
     } else {
       x.sources = [x.source];
       newPostings.push(x);
-      var ref = { kind: 'new', index: newPostings.length - 1 };
-      byUrl[x.urlKey] = ref; byKey[x.dedupe] = ref;
+      addRef(x.urlKey, x.dedupe, { kind: 'new', index: newPostings.length - 1, number: number });
     }
   });
   return { newPostings: newPostings,
