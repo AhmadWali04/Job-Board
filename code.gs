@@ -41,10 +41,10 @@ var SOURCES = [
 // Postings columns. 1–8 visible, 9+ hidden helpers.
 var P = { COMPANY: 1, ROLE: 2, LOCATION: 3, POSTING: 4, TIER: 5, APPLIED: 6, DAYS: 7, COUNTRY: 8,
   ID: 9, DATE_ADDED: 10, DEDUPE: 11, URLKEY: 12, URL: 13, SOURCES: 14, OPEN: 15,
-  TIER_REASON: 16, MISS: 17, CONTACTS: 18, SECTION: 19, CATEGORY: 20, POSTED: 21 };
+  TIER_REASON: 16, MISS: 17, CONTACTS: 18, SECTION: 19, CATEGORY: 20, POSTED: 21, LINK: 22 };
 var P_HEADERS = ['Company', 'Role', 'Location', 'Posting', 'Tier', 'Applied', 'Days Since Added', 'Country',
   'Posting ID', 'Date Added', 'Dedupe Key', 'URL Key', 'URL', 'Sources', 'Open',
-  'Tier Reason', 'Miss Count', 'Contacts', 'Section', 'Category', 'Posted'];
+  'Tier Reason', 'Miss Count', 'Contacts', 'Section', 'Category', 'Posted', 'Link Check'];   // when the link was last checked, or the link itself if it's dead
 
 // Contacts columns. 1–15 visible, 16+ hidden helpers.
 var C = { POSTING_ID: 1, COMPANY: 2, ROLE: 3, TYPE: 4, NAME: 5, LINKEDIN: 6, EMAIL: 7,
@@ -127,6 +127,7 @@ function installTriggers() {
 function scrapeJob() {
   runLocked_('scrapeJob', function (deadline) {
     scrapeAll_(deadline);
+    closeDeadLinks_(deadline);
     findContacts_(deadline);
     buildDrafts_(deadline);
     flushSmsQueue_();
@@ -338,6 +339,7 @@ function scrapeAll_(deadline) {
       if (miss >= 2) row[P.OPEN - 1] = false;
     }
     row[P.COUNTRY - 1] = countryOf_(row[P.LOCATION - 1]);
+    if (isDead_(row)) row[P.OPEN - 1] = false;   // even if a list still has it
   });
 
   // 3. Rows for new postings that match the country setting
@@ -366,15 +368,17 @@ function scrapeAll_(deadline) {
  * postings lose their slot first. Returns { rows, addedIds, evictedIds }.
  */
 function applyCap_(existing, candidates, cap, include) {
-  var applied = [], pool = [], evicted = [];
+  var applied = [], pool = [], evicted = [], dead = [];
   existing.forEach(function (r) {
     if (r[P.APPLIED - 1] === true) applied.push(r);
     else if (r[P.OPEN - 1] !== false && countryAllowed_(r[P.COUNTRY - 1], include)) pool.push(r);
+    // Lists can keep a posting for weeks after it's gone. Keep the row, or it would come back as new.
+    else if (isDead_(r) && !r[P.MISS - 1]) dead.push(r);
     else evicted.push(r);
   });
   pool = pool.concat(candidates);
   pool.sort(function (a, b) { return postedTime_(b) - postedTime_(a); });
-  var slots = Math.max(0, cap - applied.length);
+  var slots = Math.max(0, cap - applied.length - dead.length);
   var keep = pool.slice(0, slots);
   var dropped = pool.slice(slots);
 
@@ -385,7 +389,7 @@ function applyCap_(existing, candidates, cap, include) {
     .filter(function (r) { return !candIds[r[P.ID - 1]]; })
     .map(function (r) { return r[P.ID - 1]; });
 
-  var rows = applied.concat(keep);
+  var rows = applied.concat(dead, keep);
   rows.sort(function (a, b) {
     var d = toTime_(b[P.DATE_ADDED - 1]) - toTime_(a[P.DATE_ADDED - 1]);
     return d !== 0 ? d : postedTime_(b) - postedTime_(a);
@@ -634,6 +638,52 @@ function countryOf_(location) {
     else if (US_WORDS.test(part)) us = true;
   });
   return us && ca ? 'USA + Canada' : ca ? 'Canada' : us ? 'USA' : 'Other';
+}
+
+// ═════════════════════════════ Dead links ═════════════════════════════
+
+/** The public API address for one posting, or '' for sites that don't give a clear answer. */
+function postingApi_(url) {
+  var u = String(url || '').split(/[?#]/)[0], m;
+  if ((m = u.match(/^https:\/\/(([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com)\/(?:[a-z]{2}-[a-z]{2}\/)?([^\/]+)(\/job\/.+)$/i))) {
+    return 'https://' + m[1] + '/wday/cxs/' + m[2] + '/' + m[3] + m[4];
+  }
+  if ((m = u.match(/greenhouse\.io\/([\w-]+)\/jobs\/(\d+)/i))) return 'https://boards-api.greenhouse.io/v1/boards/' + m[1] + '/jobs/' + m[2];
+  if ((m = u.match(/jobs\.lever\.co\/([^\/]+)\/([0-9a-f-]{36})/i))) return 'https://api.lever.co/v0/postings/' + m[1] + '/' + m[2];
+  return '';
+}
+
+/** True only when the site clearly says the job is gone. Errors and blocks don't count. */
+function isTakenDown_(code, body) {
+  if (code === 404 || code === 410) return true;
+  // Workday sends a 403 "permission denied" (error S22) for jobs taken off the public site
+  if (code === 403) return /"S22"/.test(body);
+  return code === 200 && /"canApply"\s*:\s*false/.test(body);
+}
+
+function isDead_(row) { return !!row[P.URL - 1] && row[P.LINK - 1] === row[P.URL - 1]; }
+
+/** Checks up to 100 links a run, the ones checked longest ago first, and greys out postings that are gone. */
+function closeDeadLinks_(deadline) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(SHEET.POSTINGS);
+  var rows = readPostings_(sh), twoDaysAgo = Date.now() - 2 * 86400e3;
+  var due = rows.filter(function (r) {
+    return r[P.OPEN - 1] === true && r[P.APPLIED - 1] !== true && postingApi_(r[P.URL - 1]) && toTime_(r[P.LINK - 1]) < twoDaysAgo;
+  }).sort(function (a, b) { return toTime_(a[P.LINK - 1]) - toTime_(b[P.LINK - 1]); }).slice(0, 100);
+
+  for (var i = 0; i < due.length && Date.now() < deadline - 90 * 1000; i += 20) {
+    var batch = due.slice(i, i + 20);
+    var resps = [];
+    try {
+      resps = UrlFetchApp.fetchAll(batch.map(function (r) { return { url: postingApi_(r[P.URL - 1]), muteHttpExceptions: true }; }));
+    } catch (err) { console.log('Link check: ' + err); }   // one unreachable site fails the whole batch
+    batch.forEach(function (r, k) {
+      var gone = resps[k] && isTakenDown_(resps[k].getResponseCode(), resps[k].getContentText());
+      r[P.LINK - 1] = gone ? r[P.URL - 1] : new Date();
+      if (gone) r[P.OPEN - 1] = false;
+    });
+  }
+  if (due.length) writeColumns_(sh, rows, [P.OPEN, P.LINK]);
 }
 
 // ═════════════════════════════ Tiering ═════════════════════════════
