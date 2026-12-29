@@ -50,6 +50,12 @@ Open **Project Settings (gear icon) → Script Properties** and add any of these
 - The **Country** slicer at the top of the sheet has checkboxes. Tick **Canada** and **USA + Canada** to see Canadian roles only.
 - To fill all 1,000 slots with Canadian roles, set **Include countries** to **Canada only** instead.
 
+## Dead links
+
+Each scrape opens up to 100 Workday, Greenhouse and Lever links and greys out postings that were taken down. A link is checked again after two days. Links on other sites aren't checked.
+
+After updating the code, run **Set up sheets** once so the new hidden **Link Check** column gets its header.
+
 ## Google links mode (no keys)
 
 1. Checking Applied adds placeholder rows whose LinkedIn cell is a **🔎 Search Google** link.
